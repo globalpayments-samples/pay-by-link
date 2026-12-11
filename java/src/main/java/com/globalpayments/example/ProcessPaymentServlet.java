@@ -20,7 +20,6 @@ import com.global.api.entities.exceptions.ApiException;
 import com.global.api.entities.gpApi.entities.AccessTokenInfo;
 import com.global.api.serviceConfigs.GpApiConfig;
 import com.global.api.services.PayByLinkService;
-import com.global.api.utils.GenerationUtils;
 import org.joda.time.DateTime;
 
 import java.io.IOException;
@@ -44,7 +43,7 @@ import java.math.BigDecimal;
 public class ProcessPaymentServlet extends HttpServlet {
 
     private static final long serialVersionUID = 1L;
-    private final Dotenv dotenv = Dotenv.load();
+    private final Dotenv dotenv = Dotenv.configure().ignoreIfMissing().load();
     private String environment;
 
     /**
@@ -78,7 +77,9 @@ public class ProcessPaymentServlet extends HttpServlet {
 
         // Set up access token info for Pay by Link
         AccessTokenInfo accessTokenInfo = new AccessTokenInfo();
-        accessTokenInfo.setTransactionProcessingAccountName("paylink");
+        // GP answers 403 if the app has no account with this name
+        String accountName = dotenv.get("GP_API_ACCOUNT_NAME", "");
+        accessTokenInfo.setTransactionProcessingAccountName(accountName.isEmpty() ? "paylink" : accountName);
         config.setAccessTokenInfo(accessTokenInfo);
 
         ServicesContainer.configureService(config);
@@ -249,7 +250,7 @@ public class ProcessPaymentServlet extends HttpServlet {
             Transaction transactionResponse = PayByLinkService
                 .create(payByLink, new BigDecimal(amount).divide(new BigDecimal(100)))
                 .withCurrency(currency)
-                .withClientTransactionId(GenerationUtils.generateRecurringKey())
+                .withClientTransactionId(reference)
                 .withDescription(description)
                 .execute();
 
@@ -264,11 +265,8 @@ public class ProcessPaymentServlet extends HttpServlet {
             );
 
         } catch (ApiException e) {
-            // Handle payment link creation errors
-            return String.format(
-                "{\"success\":false,\"message\":\"Payment link creation failed\",\"error\":{\"code\":\"API_ERROR\",\"details\":\"%s\"}}",
-                e.getMessage().replace("\"", "\\\"")
-            );
+            // Let doPost answer with a 400 and the error details
+            throw e;
         }
     }
 

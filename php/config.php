@@ -26,7 +26,7 @@ use GlobalPayments\Api\Entities\Enums\Environment;
 try {
     // Load environment variables from .env file
     $dotenv = Dotenv::createImmutable(__DIR__);
-    $dotenv->load();
+    $dotenv->safeLoad();
 
     // Set response content type to JSON
     header('Content-Type: application/json');
@@ -41,7 +41,7 @@ try {
     }
 
     // Determine environment from configuration
-    $environment = $_ENV['GP_API_ENVIRONMENT'] ?? 'sandbox';
+    $environment = $_ENV['GP_API_ENVIRONMENT'] ?? (getenv('GP_API_ENVIRONMENT') ?: 'sandbox');
     $isProduction = strtolower($environment) === 'production';
 
     // Return configuration for Pay by Link

@@ -237,7 +237,8 @@ def create_payment_link():
 
         access_token = token_response['token']
         merchant_id = token_response.get('merchant_id')
-        account_name = token_response.get('transaction_processing_account_name', 'paylink')
+        # GP answers 403 if the app has no account with this name
+        account_name = os.getenv('GP_API_ACCOUNT_NAME') or token_response.get('transaction_processing_account_name') or 'paylink'
 
         # Create PayByLink data object matching other implementations structure
         expiration_date = (datetime.now() + timedelta(days=10)).strftime('%Y-%m-%d %H:%M:%S')
@@ -306,6 +307,7 @@ def create_payment_link():
         # Log error for debugging
         print(f'Payment link creation failed: {error}')
 
+        # A rejected link request is a 400 like the other backends, a token failure stays a 500
         return jsonify({
             'success': False,
             'message': 'Payment link creation failed',
@@ -313,7 +315,7 @@ def create_payment_link():
                 'code': error.code,
                 'details': error.details
             }
-        }), 500
+        }), 400 if error.code == 'API_ERROR' else 500
 
     except Exception as error:
         # Log the full error on the server, keep internals out of the response

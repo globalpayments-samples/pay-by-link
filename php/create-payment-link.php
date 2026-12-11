@@ -31,10 +31,7 @@ use GlobalPayments\Api\Entities\Enums\PayByLinkType;
 use GlobalPayments\Api\Entities\Enums\PaymentMethodUsageMode;
 use GlobalPayments\Api\Entities\Enums\PaymentMethodName;
 use GlobalPayments\Api\Services\PayByLinkService;
-use GlobalPayments\Api\Utils\GenerationUtils;
 use GlobalPayments\Api\Entities\GpApi\AccessTokenInfo;
-use GlobalPayments\Api\Utils\Logging\Logger;
-use GlobalPayments\Api\Utils\Logging\SampleRequestLogger;
 
 ini_set('display_errors', '0');
 
@@ -49,23 +46,35 @@ ini_set('display_errors', '0');
 function configureSdk(): void
 {
     $dotenv = Dotenv::createImmutable(__DIR__);
-    $dotenv->load();
+    $dotenv->safeLoad();
 
     $config = new GpApiConfig();
-    $config->appId = $_ENV['GP_API_APP_ID'] ?? '';
-    $config->appKey = $_ENV['GP_API_APP_KEY'] ?? '';
+    $config->appId = envValue('GP_API_APP_ID');
+    $config->appKey = envValue('GP_API_APP_KEY');
     $config->environment = Environment::TEST; // Use Environment::PRODUCTION for live transactions
     $config->channel = Channel::CardNotPresent;
     $config->country = 'GB';
 
     // Set up access token info for Pay by Link
     $accessTokenInfo = new AccessTokenInfo();
-    $accessTokenInfo->transactionProcessingAccountName = 'paylink';
+    // GP answers 403 if the app has no account with this name
+    $accessTokenInfo->transactionProcessingAccountName = envValue('GP_API_ACCOUNT_NAME') ?: 'paylink';
     $config->accessTokenInfo = $accessTokenInfo;
 
-    $config->requestLogger = new SampleRequestLogger(new Logger("logs"));
-
     ServicesContainer::configureService($config);
+}
+
+/**
+ * Read a setting from .env, falling back to the process environment
+ *
+ * @param string $name The variable name
+ *
+ * @return string The value, or an empty string when it is not set
+ */
+function envValue(string $name): string
+{
+    $value = $_ENV[$name] ?? getenv($name);
+    return is_string($value) ? $value : '';
 }
 
 /**
@@ -86,23 +95,49 @@ function sanitizeReference(?string $reference): string
     return substr($sanitized, 0, 100);
 }
 
-// Initialize SDK configuration
-configureSdk();
+/**
+ * Send a JSON error response and stop
+ *
+ * @param int    $status  HTTP status code
+ * @param string $code    Error code
+ * @param string $details Error details
+ *
+ * @return void
+ */
+function sendError(int $status, string $code, string $details): void
+{
+    http_response_code($status);
+    echo json_encode([
+        'success' => false,
+        'message' => 'Payment link creation failed',
+        'error' => [
+            'code' => $code,
+            'details' => $details
+        ]
+    ]);
+    exit;
+}
+
+header('Content-Type: application/json');
 
 try {
+    // Initialize SDK configuration
+    configureSdk();
+
     // Debug: Log received POST data
     error_log('Received POST data: ' . print_r($_POST, true));
 
     // Validate required fields
-    if (!isset($_POST['amount'], $_POST['currency'], $_POST['reference'], $_POST['name'], $_POST['description'])) {
-        throw new ApiException('Missing required fields. Received: ' . implode(', ', array_keys($_POST)));
+    foreach (['amount', 'currency', 'reference', 'name', 'description'] as $field) {
+        if (!isset($_POST[$field]) || trim($_POST[$field]) === '') {
+            sendError(400, 'MISSING_REQUIRED_FIELDS', 'Missing required fields. Received: ' . implode(', ', array_keys($_POST)));
+        }
     }
-    
 
-    // Parse and validate amount
-    $amount = intval($_POST['amount']);
-    if ($amount <= 0) {
-        throw new ApiException('Invalid amount');
+    // Parse and validate amount (whole cents only)
+    $amount = filter_var($_POST['amount'], FILTER_VALIDATE_INT);
+    if ($amount === false || $amount <= 0) {
+        sendError(400, 'INVALID_AMOUNT', 'Invalid amount');
     }
 
     // Sanitize and prepare data
@@ -131,7 +166,7 @@ try {
     // Create the payment link using PayByLinkService (amount in dollars)
     $response = PayByLinkService::create($payByLink, $amount / 100)
         ->withCurrency($currency)
-        ->withClientTransactionId(GenerationUtils::getGuid())
+        ->withClientTransactionId($reference)
         ->withDescription($description)
         ->execute();
 
@@ -153,14 +188,9 @@ try {
 
 } catch (ApiException $e) {
     // Handle payment link creation errors
-    http_response_code(400);
-    echo json_encode([
-        'success' => false,
-        'message' => 'Payment link creation failed',
-        'error' => [
-            'code' => 'API_ERROR',
-            'details' => $e->getMessage(),
-            'responseCode' => $e
-        ]
-    ]);
+    sendError(400, 'API_ERROR', $e->getMessage());
+} catch (\Throwable $e) {
+    // Log the full error on the server, keep internals out of the response
+    error_log('Payment link creation failed: ' . $e->getMessage());
+    sendError(500, 'UNKNOWN_ERROR', 'An unexpected error occurred');
 }
